@@ -1,0 +1,9 @@
+{"id":"21b33356-8329-47b6-9e69-34311bae314b","timestamp":"2025-08-31T20:13:17.592Z","instructions":null,"git":{"commit_hash":"06df6ebc6b7dfaee5efe7b68d2c69809edf3b325","branch":"main","repository_url":"git@github.com:skinner84/betting-terminal-demo.git"}}
+{"record_type":"state"}
+{"type":"message","id":null,"role":"user","content":[{"type":"input_text","text":"<environment_context>\nCurrent working directory: /Users/macmini/Documents/Dev/CICD\nApproval policy: on-request\nSandbox mode: workspace-write\nNetwork access: restricted\n</environment_context>"}]}
+{"record_type":"state"}
+{"type":"message","id":null,"role":"user","content":[{"type":"input_text","text":"how do i update you to the newest version"}]}
+{"record_type":"state"}
+{"record_type":"state"}
+{"type":"message","id":null,"role":"user","content":[{"type":"input_text","text":"login"}]}
+{"record_type":"state"}

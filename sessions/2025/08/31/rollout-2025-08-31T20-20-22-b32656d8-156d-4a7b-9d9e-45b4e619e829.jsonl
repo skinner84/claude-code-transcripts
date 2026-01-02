@@ -1,0 +1,3 @@
+{"id":"b32656d8-156d-4a7b-9d9e-45b4e619e829","timestamp":"2025-08-31T20:20:22.805Z","instructions":null,"git":{"commit_hash":"06df6ebc6b7dfaee5efe7b68d2c69809edf3b325","branch":"main","repository_url":"git@github.com:skinner84/betting-terminal-demo.git"}}
+{"record_type":"state"}
+{"type":"message","id":null,"role":"user","content":[{"type":"input_text","text":"<environment_context>\n  <cwd>/Users/macmini/Documents/Dev/CICD</cwd>\n  <approval_policy>on-request</approval_policy>\n  <sandbox_mode>workspace-write</sandbox_mode>\n  <network_access>restricted</network_access>\n  <shell>zsh</shell>\n</environment_context>"}]}
