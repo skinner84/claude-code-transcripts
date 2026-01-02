@@ -171,6 +171,21 @@ def _get_jsonl_summary(filepath, max_length=200):
                                             if len(text) > max_length:
                                                 return text[: max_length - 3] + "..."
                                             return text
+                    # Codex CLI old format: {"type": "message", "role": "user", "content": [...]}
+                    elif (
+                        obj.get("type") == "message"
+                        and obj.get("role") == "user"
+                        and obj.get("content")
+                    ):
+                        content_blocks = obj.get("content", [])
+                        if isinstance(content_blocks, list):
+                            for block in content_blocks:
+                                if block.get("type") in ("input_text", "text"):
+                                    text = block.get("text", "")
+                                    if text and not text.startswith("<"):
+                                        if len(text) > max_length:
+                                            return text[: max_length - 3] + "..."
+                                        return text
                 except json.JSONDecodeError:
                     continue
     except Exception:
@@ -538,17 +553,18 @@ def _is_codex_cli_format(filepath):
     Checks the first few lines for Codex CLI markers like session_meta or response_item.
     """
     try:
+        saw_claude_message = False
         with open(filepath, "r", encoding="utf-8") as f:
-            for _ in range(
-                min(10, sum(1 for _ in open(filepath)))
-            ):  # Check first 10 lines
-                line = f.readline().strip()
+            for idx, line in enumerate(f):
+                if idx >= 25:  # Check the first 25 lines
+                    break
+                line = line.strip()
                 if not line:
                     continue
                 try:
                     obj = json.loads(line)
-                    # Codex CLI has "type" at top level with values like session_meta, response_item
                     entry_type = obj.get("type")
+                    # Codex CLI markers (new and old formats)
                     if entry_type in (
                         "session_meta",
                         "response_item",
@@ -556,11 +572,26 @@ def _is_codex_cli_format(filepath):
                         "event_msg",
                     ):
                         return True
+                    if "record_type" in obj:
+                        return True
+                    if entry_type == "message" and obj.get("role") in (
+                        "user",
+                        "assistant",
+                    ):
+                        return True
+                    if entry_type in (
+                        "function_call",
+                        "function_call_output",
+                        "reasoning",
+                    ):
+                        return True
                     # Claude Code has "type" as user/assistant
                     if entry_type in ("user", "assistant"):
-                        return False
+                        saw_claude_message = True
                 except json.JSONDecodeError:
                     continue
+        if saw_claude_message:
+            return False
     except Exception:
         pass
     return False
@@ -601,6 +632,8 @@ def _convert_codex_content_to_claude(content_blocks):
         block_type = block.get("type")
         if block_type == "input_text":
             claude_blocks.append({"type": "text", "text": block.get("text", "")})
+        elif block_type == "output_text":
+            claude_blocks.append({"type": "text", "text": block.get("text", "")})
         elif block_type == "text":
             # Already in Claude format
             claude_blocks.append(block)
@@ -615,6 +648,67 @@ def _parse_codex_jsonl_file(filepath):
     """Parse Codex CLI JSONL file and convert to Claude Code format."""
     loglines = []
 
+    def add_message(role, content, timestamp):
+        if role not in ("user", "assistant"):
+            return
+        converted_content = _convert_codex_content_to_claude(content)
+        loglines.append(
+            {
+                "type": role,
+                "timestamp": timestamp,
+                "message": {"role": role, "content": converted_content},
+            }
+        )
+
+    def add_tool_use(tool_name, arguments, call_id, timestamp):
+        if isinstance(arguments, str):
+            try:
+                tool_input = json.loads(arguments)
+            except json.JSONDecodeError:
+                tool_input = {}
+        elif isinstance(arguments, dict):
+            tool_input = arguments
+        else:
+            tool_input = {}
+
+        claude_tool_name = _map_codex_tool_to_claude(tool_name)
+        loglines.append(
+            {
+                "type": "assistant",
+                "timestamp": timestamp,
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": call_id,
+                            "name": claude_tool_name,
+                            "input": tool_input,
+                        }
+                    ],
+                },
+            }
+        )
+
+    def add_tool_result(call_id, output, timestamp, is_error=False):
+        loglines.append(
+            {
+                "type": "user",
+                "timestamp": timestamp,
+                "message": {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": call_id,
+                            "content": output,
+                            "is_error": is_error,
+                        }
+                    ],
+                },
+            }
+        )
+
     with open(filepath, "r", encoding="utf-8") as f:
         for line in f:
             line = line.strip()
@@ -623,62 +717,54 @@ def _parse_codex_jsonl_file(filepath):
             try:
                 obj = json.loads(line)
                 record_type = obj.get("type")
-
-                # Skip non-response items
-                if record_type != "response_item":
-                    continue
-
-                payload = obj.get("payload", {})
-                payload_type = payload.get("type")
                 timestamp = obj.get("timestamp", "")
 
-                # Handle message type
-                if payload_type == "message":
-                    role = payload.get("role")
-                    if role not in ("user", "assistant"):
-                        continue
+                if record_type == "response_item":
+                    payload = obj.get("payload", {})
+                    payload_type = payload.get("type")
 
-                    content = payload.get("content", [])
-                    converted_content = _convert_codex_content_to_claude(content)
-
-                    entry = {
-                        "type": role,
-                        "timestamp": timestamp,
-                        "message": {"role": role, "content": converted_content},
-                    }
-                    loglines.append(entry)
-
-                # Handle function_call type (tool use)
-                elif payload_type == "function_call":
-                    tool_name = payload.get("name", "")
-                    arguments_str = payload.get("arguments", "{}")
-                    call_id = payload.get("call_id", "")
-
-                    # Parse arguments JSON
-                    try:
-                        tool_input = json.loads(arguments_str)
-                    except json.JSONDecodeError:
-                        tool_input = {}
-
-                    # Convert to Claude Code format
-                    claude_tool_name = _map_codex_tool_to_claude(tool_name)
-
-                    entry = {
-                        "type": "assistant",
-                        "timestamp": timestamp,
-                        "message": {
-                            "role": "assistant",
-                            "content": [
-                                {
-                                    "type": "tool_use",
-                                    "id": call_id,
-                                    "name": claude_tool_name,
-                                    "input": tool_input,
-                                }
-                            ],
-                        },
-                    }
-                    loglines.append(entry)
+                    if payload_type == "message":
+                        add_message(
+                            payload.get("role"),
+                            payload.get("content", []),
+                            timestamp,
+                        )
+                    elif payload_type == "function_call":
+                        add_tool_use(
+                            payload.get("name", ""),
+                            payload.get("arguments", "{}"),
+                            payload.get("call_id", ""),
+                            timestamp,
+                        )
+                    elif payload_type == "function_call_output":
+                        add_tool_result(
+                            payload.get("call_id", ""),
+                            payload.get("output", ""),
+                            timestamp,
+                            bool(payload.get("is_error")),
+                        )
+                elif record_type == "message":
+                    add_message(
+                        obj.get("role"),
+                        obj.get("content", []),
+                        timestamp,
+                    )
+                elif record_type == "function_call":
+                    call_id = obj.get("call_id") or obj.get("id", "")
+                    add_tool_use(
+                        obj.get("name", ""),
+                        obj.get("arguments", "{}"),
+                        call_id,
+                        timestamp,
+                    )
+                elif record_type == "function_call_output":
+                    call_id = obj.get("call_id") or obj.get("id", "")
+                    add_tool_result(
+                        call_id,
+                        obj.get("output", ""),
+                        timestamp,
+                        bool(obj.get("is_error")),
+                    )
 
             except json.JSONDecodeError:
                 continue
